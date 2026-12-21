@@ -256,9 +256,9 @@ function kpis(host, T, P) {
   host.appendChild(el);
 }
 // '막대를 누르면…' 같은 조작 안내는 PDF에서 숨김
-const HINT = '막대를 누르면 그날만 봐요.';
+const HINT = '막대를 누르면 그날만 봐요.', HINTS = [HINT, '열 제목을 누르면 정렬돼요.'];
 function sec(host, title, desc) {
-  const s = h('div', 'sec', `<h2>${title}</h2>${desc ? `<p class="desc${desc === HINT ? ' hint' : ''}">${desc}</p>` : ''}`);
+  const s = h('div', 'sec', `<h2>${title}</h2>${desc ? `<p class="desc${HINTS.includes(desc) ? ' hint' : ''}">${desc}</p>` : ''}`);
   host.appendChild(s); return s;
 }
 function grid(host) { const g = h('div', 'grid2'); host.appendChild(g); return g; }
@@ -276,6 +276,8 @@ function table(host, columns, rows, o = {}) {
   const card = h('div', 'card'); host.appendChild(card);
   if (o.id) card.dataset.t = o.id;
   if (o.title) card.appendChild(h('p', 'chart-title', o.title));
+  // PDF에서는 일별 표만 전부, 나머지는 상위 10개만
+  if (!/daily$/.test(o.id || '') && rows.length > 10) { card.classList.add('cut'); card.appendChild(h('p', 'pnote', '상위 10개 · 전체는 HTML에서 볼 수 있어요')); }
   const box = h('div'); card.appendChild(box);
   if (!rows.length) { box.innerHTML = '<p class="desc">이 기간엔 데이터가 없어요.</p>'; return; }
   const maxBar = Math.max(1, ...rows.map(r => r.cost || 0));
@@ -762,6 +764,10 @@ async function init() {
     $('h1').insertAdjacentHTML('beforeend', '<span class="copy-badge">사본</span>');
     const stp = $('#stamp'); if (stp && EMBED.saved) { stp.hidden = false; stp.textContent = `저장 ${dots(EMBED.saved)}`; }
     if (!location.hash && EMBED.tab) { const b = document.querySelector(`.tabs button[data-tab="${EMBED.tab}"]`); if (b) b.click(); }
+    // 저장한 기간보다 길거나 같은 빠른 선택 버튼은 숨김 (전체는 유지)
+    const n = spanDays(EMBED.s, EMBED.e);
+    document.querySelectorAll('.presets button').forEach(b => { if (b.dataset.p !== 'all' && +b.dataset.p >= n) b.hidden = true; });
+    if (n === 1) $('.range').hidden = true;
     B = bounds(); setRange(EMBED.s, EMBED.e);
     return;
   }
