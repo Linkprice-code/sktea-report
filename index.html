@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>쌍계명차 광고 리포트</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-in">
+    <div class="brand">
+      <span class="logo">🍵</span>
+      <div>
+        <h1>쌍계명차 광고 리포트</h1>
+        <p class="sub" id="period">불러오는 중…</p>
+      </div>
+    </div>
+    <p id="saved" class="saved" hidden data-live></p>
+    <div class="acts" data-live>
+      <div class="save">
+        <button type="button" class="btn ghost" id="saveBtn" aria-haspopup="menu" aria-expanded="false">저장 ▾</button>
+        <div class="menu" id="saveMenu" role="menu" hidden>
+          <button type="button" role="menuitem" data-s="both"><b>HTML + PDF</b><span>광고주 전달용 두 파일</span></button>
+          <button type="button" role="menuitem" data-s="html"><b>HTML만</b><span>파일만 열어도 보는 사본</span></button>
+          <button type="button" role="menuitem" data-s="pdf"><b>PDF만</b><span>인쇄 창에서 PDF로 저장</span></button>
+        </div>
+      </div>
+      <label class="btn" title="네이버 보고서 CSV·ZIP을 고르면 바로 반영돼요">
+        <input type="file" id="upload" multiple accept=".csv,.zip,.json" hidden>
+        파일 업로드
+      </label>
+    </div>
+  </div>
+  <div class="wrap bar">
+    <select id="month" aria-label="월 선택"></select>
+    <div class="range">
+      <button id="prev" class="ib" title="이전 기간" aria-label="이전 기간">‹</button>
+      <input type="date" id="ds" aria-label="시작일">
+      <span class="tilde">~</span>
+      <input type="date" id="de" aria-label="종료일">
+      <button id="next" class="ib" title="다음 기간" aria-label="다음 기간">›</button>
+    </div>
+    <div class="presets" role="group" aria-label="기간 빠른 선택">
+      <button data-p="1">하루</button>
+      <button data-p="7">최근 7일</button>
+      <button data-p="14">최근 14일</button>
+      <button data-p="all">전체</button>
+    </div>
+  </div>
+  <nav class="wrap tabs" role="tablist">
+    <button role="tab" data-tab="ov" class="on">개요</button>
+    <button role="tab" data-tab="sa">네이버 SA</button>
+    <button role="tab" data-tab="gfa">네이버 GFA <small>+ADVoost</small></button>
+  </nav>
+</header>
+
+<main class="wrap">
+  <div id="drop" class="drop" hidden data-live>놓으면 바로 반영돼요</div>
+  <section id="tab-ov" class="tab on" data-title="개요"></section>
+  <section id="tab-sa" class="tab" data-title="네이버 SA"></section>
+  <section id="tab-gfa" class="tab" data-title="네이버 GFA · ADVoost 쇼핑"></section>
+</main>
+
+<footer class="wrap foot">
+  <span id="srcinfo"></span>
+  <span id="stamp" hidden></span>
+  <span>링크프라이스 정명윤 · jeongmy@linkprice.com</span>
+</footer>
+
+<div id="tip" class="tip" hidden></div>
+<script src="assets/app.js"></script>
+</body>
+</html>
