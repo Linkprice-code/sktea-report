@@ -161,7 +161,38 @@ const total = rows => agg(rows || [], () => 'all')[0] || met(zero());
 const sumT = list => met(list.reduce((a, t) => { for (const k in a) a[k] += t[k] || 0; return a; }, zero()));
 
 /* ---------- 매체별 원천 데이터 ---------- */
-const saAll = () => D.sa || D.saKw || null;   // 합계는 검색어 없는 보고서 우선
+// 브랜드검색은 계약 고정비라 보고서 총비용이 0원으로 나옴 → 하루 고정 금액을 넣음
+// 브랜드검색 행이 있는 날만, 그날 브랜드검색 비용이 0원일 때만 (보고서에 비용이 찍히면 그 값을 그대로 씀)
+// 금액은 그날 브랜드검색 행(PC/MO 등)에 노출수 비율로 나눔
+const BRAND_DAILY = 100419;
+const isBrand = r => /브랜드검색/.test(r.type || '');
+const BRAND_CACHE = new WeakMap();
+function withBrand(rows) {
+  if (!rows || !BRAND_DAILY) return rows;
+  if (BRAND_CACHE.has(rows)) return BRAND_CACHE.get(rows);
+  const byDay = new Map();
+  rows.forEach((r, i) => { if (r.date && isBrand(r)) { const a = byDay.get(r.date) || []; a.push(i); byDay.set(r.date, a); } });
+  const out = rows.slice(), days = [];
+  for (const [d, idx] of byDay) {
+    if (idx.some(i => rows[i].cost > 0)) continue;
+    const imp = idx.reduce((s, i) => s + rows[i].imp, 0);
+    let left = BRAND_DAILY;
+    idx.forEach((i, j) => {
+      const c = j === idx.length - 1 ? left : Math.round(BRAND_DAILY * (imp ? rows[i].imp / imp : 1 / idx.length));
+      left -= c; out[i] = { ...rows[i], cost: c, brandFix: 1 };
+    });
+    days.push(d);
+  }
+  out.brandDays = days.sort();
+  BRAND_CACHE.set(rows, out);
+  return out;
+}
+// 선택 기간에 고정비를 넣은 날이 있으면 안내 문구
+const brandNote = rows => {
+  const n = ((rows && rows.brandDays) || []).filter(d => d >= RANGE.s && d <= RANGE.e).length;
+  return n ? ` 브랜드검색 비용은 보고서에 0원이라 하루 ${won(BRAND_DAILY)}씩 넣었어요(${n}일).` : '';
+};
+const saAll = () => withBrand(D.sa || D.saKw || null);   // 합계는 검색어 없는 보고서 우선
 const isAdv = r => /ADVoost/i.test(r.obj) || /ADVoost|애드부스트/i.test(r.camp);
 const datesOf = rows => new Set((rows || []).map(r => r.date));
 // 캠페인 보고서에 전환 항목이 빠진 날짜
@@ -214,7 +245,24 @@ function prevOf(rows) {
   const P = total(rows.filter(r => r.date >= ps && r.date <= pe)); P.n = n;
   return P;
 }
-const cmpLabel = n => n === 1 ? '전일 대비' : `직전 ${n}일 대비`;
+const cmpLabel = n => n === 1 ? '전일 대비' : n === 7 ? '전주 대비' : `직전 ${n}일 대비`;
+// 전주 대비: 같은 기간을 7일 앞당긴 구간 (하루면 지난주 같은 요일). 기간이 7일 이하일 때만
+function wowOf(rows, s = RANGE.s, e = RANGE.e, any) {
+  if (!dated(rows) || !s || (!any && spanDays(s, e) > 7)) return null;
+  const last = lastDate(rows); if (e > last) e = last;
+  if (e < s) return null;
+  const ps = addDays(s, -7), pe = addDays(e, -7);
+  if (ps < (DMIN || B.mn)) return null;
+  return total(rows.filter(r => r.date >= ps && r.date <= pe));
+}
+// 증감 표시: 비율(%) 또는 ROAS는 %p
+function chg(v, pv, dir, pp) {
+  if (pv == null) return { t: '–', cls: '' };
+  if (pp) { const d = v - pv, flat = Math.abs(d) < 0.5; return { t: flat ? '–' : `${d > 0 ? '▲' : '▼'} ${Math.round(Math.abs(d)).toLocaleString('ko-KR')}%p`, cls: flat || !dir ? '' : (d > 0) === (dir > 0) ? 'up' : 'down' }; }
+  if (!(pv > 0)) return { t: '–', cls: '' };
+  const ch = (v - pv) / pv * 100, flat = Math.abs(ch) < 0.05;
+  return { t: flat ? '–' : `${ch > 0 ? '▲' : '▼'} ${Math.abs(ch).toFixed(1)}%`, cls: dir === 0 || flat ? '' : (ch > 0) === (dir > 0) ? 'up' : 'down' };
+}
 
 /* ---------- UI 조각 ---------- */
 const COL = {
@@ -237,23 +285,53 @@ const KDEF = {
   cv: ['전환수', v => int(v) + '건', 1], rev: ['전환매출', won, 1], roas: ['ROAS', roasF, 1], aov: ['객단가', won, 1]
 };
 const K9 = 'imp clk ctr cpc cost cv rev roas aov';
-function kpis(host, T, P) {
-  if (P) host.appendChild(h('p', 'cmp', `▲▼ ${cmpLabel(P.n)}`));
+// P: 직전 같은 기간, W: 전주 같은 기간 (7일 기간이면 P와 같아서 W는 생략)
+function kpis(host, T, P, W) {
+  if (W && P && P.n === 7) W = null;
+  if (P || W) host.appendChild(h('p', 'cmp', [P && `▲▼ ${cmpLabel(P.n)}`, W && (span() === 1 ? '전주 = 지난주 같은 요일' : '전주 = 7일 전 같은 기간')].filter(Boolean).join(' · ')));
   const el = h('div', 'kpis');
   el.innerHTML = K9.split(' ').map(k => {
     const [lb, f, dir] = KDEF[k], v = T[k];
-    let d = '';
+    let d = '', w = '';
     if (P) {
-      const pv = P[k];
-      if (pv > 0) {
-        const ch = (v - pv) / pv * 100, flat = Math.abs(ch) < 0.05;
-        const cls = dir === 0 || flat ? '' : (ch > 0) === (dir > 0) ? 'up' : 'down';
-        d = `<div class="d ${cls}" title="${cmpLabel(P.n)} · 이전 ${f(pv)}">${flat ? '–' : ch > 0 ? '▲' : '▼'} ${Math.abs(ch).toFixed(1)}%</div>`;
-      } else d = `<div class="d">비교 없음</div>`;
+      const c = chg(v, P[k], dir);
+      d = P[k] > 0 ? `<div class="d ${c.cls}" title="${cmpLabel(P.n)} · 이전 ${f(P[k])}">${c.t}</div>` : `<div class="d">비교 없음</div>`;
     }
-    return `<div class="kpi${k === 'roas' ? ' hl' : ''}" data-k="${k}"><div class="k">${lb}</div>${d}<div class="v" title="${f(v)}">${f(v)}</div></div>`;
+    if (W) {
+      const c = chg(v, W[k], dir);
+      w = `<div class="w ${c.cls}" title="전주 ${f(W[k])}">전주 ${W[k] > 0 ? c.t : '비교 없음'}</div>`;
+    }
+    return `<div class="kpi${k === 'roas' ? ' hl' : ''}" data-k="${k}"><div class="k">${lb}</div>${d}<div class="v" title="${f(v)}">${f(v)}</div>${w}</div>`;
   }).join('');
   host.appendChild(el);
+}
+// 주차별 성과 (월~일). 처음·끝 주는 선택한 날짜만, 전주 대비는 같은 요일 구간끼리 비교
+const weekOf = d => addDays(d, -((toD(d).getUTCDay() + 6) % 7));
+function weekly(host, R, all, id) {
+  if (!dated(R) || span() < 8) return;
+  const wks = [...new Set(R.map(r => weekOf(r.date)))].sort();
+  if (wks.length < 2) return;
+  const min = DMIN || B.mn, last = lastDate(all);
+  let part = false;
+  const rows = wks.map(wk => {
+    const s = wk < RANGE.s ? RANGE.s : wk, e = addDays(wk, 6) > RANGE.e ? RANGE.e : addDays(wk, 6);
+    const T = total(R.filter(r => r.date >= s && r.date <= e));
+    // 앞 주 데이터가 일부만 있으면 있는 요일끼리만 비교
+    const cs = addDays(s, -7) < min ? addDays(min, 7) : s, ce = e < last ? e : last;
+    let c = null, p = null;
+    if (cs <= ce) {
+      c = total(R.filter(r => r.date >= cs && r.date <= ce));
+      p = total(all.filter(r => r.date >= addDays(cs, -7) && r.date <= addDays(ce, -7)));
+      if (cs !== s) { c.part = `${md(cs)}~${md(ce)}`; part = true; }
+    }
+    return Object.assign(T, { key: s, s, e, n: spanDays(s, e), c, p });
+  });
+  const dc = (k, dir, pp) => ({ k: 'w_' + k, t: '전주 대비', get: r => r.p ? (pp ? r.c[k] - r.p[k] : r.p[k] > 0 ? (r.c[k] - r.p[k]) / r.p[k] : null) : null,
+    f: x => x, html: r => { const c = chg(r.c && r.c[k], r.p && r.p[k], dir, pp); return `<span class="${c.cls}"${r.c && r.c.part ? ` title="${r.c.part}만 비교"` : ''}>${c.t}${r.c && r.c.part && c.t !== '–' ? '*' : ''}</span>`; } });
+  table(sec(host, '주차별 성과', `월~일 기준이에요. 전주 대비는 지난주 같은 요일끼리 비교해요.${part ? ' *는 앞 주 데이터가 있는 요일만 비교했어요.' : ''}`),
+    [txt('key', '주차', { html: r => `${md(r.s)}~${md(r.e)}${r.n < 7 ? ` <span class="pill">${r.n}일</span>` : ''}` }),
+      cost0, dc('cost', 0), COL.clk, COL.cv, COL.rev, dc('rev', 1), COL.roas, dc('roas', 1, true), COL.aov],
+    rows, { sort: 'key', asc: true, limit: 10, id });
 }
 // '막대를 누르면…' 같은 조작 안내는 PDF에서 숨김
 const HINT = '막대를 누르면 그날만 봐요.', HINTS = [HINT, '열 제목을 누르면 정렬돼요.'];
@@ -285,6 +363,7 @@ function table(host, columns, rows, o = {}) {
   const cell = (c, r) => {
     const v = val(c, r);
     if (c.s) return `<td class="l name" title="${esc(v)}">${c.html ? c.html(r) : esc(v)}</td>`;
+    if (c.html) return `<td class="dt">${c.html(r)}</td>`;
     if (c.bar) return `<td><span class="barw"><span class="bar" style="width:${Math.max(1, (v || 0) / maxBar * 70)}px"></span>${c.f(v)}</span></td>`;
     let cls = '';
     if (c.roas && o.avg && r.cost > 0) cls = v >= o.avg * 1.3 ? 'roas-hi' : v < o.avg * 0.7 ? 'roas-lo' : '';
@@ -404,8 +483,9 @@ function renderOV() {
   const prevs = parts.filter(p => p.all).map(p => prevOf(p.all));
   const P = prevs.length && prevs.every(Boolean) ? Object.assign(sumT(prevs), { n: Math.max(...prevs.map(x => x.n)) }) : null;
 
-  const s0 = sec(host, '전체 성과', 'SA · GFA · ADVoost 쇼핑 합계예요.');
-  kpis(s0, T, P); notes(s0, 'ov');
+  const s0 = sec(host, '전체 성과', 'SA · GFA · ADVoost 쇼핑 합계예요.' + brandNote((parts.find(p => p.id === 'sa') || {}).all));
+  const ALL = parts.flatMap(p => p.all || []), RR = live.flatMap(p => p.R);
+  kpis(s0, T, P, wowOf(ALL)); notes(s0, 'ov');
 
   const s1 = sec(host, '매체별 합계');
   const cards = h('div', 'media'); cards.style.setProperty('--n', parts.length + 1);
@@ -433,6 +513,7 @@ function renderOV() {
   const mcol = parts.map(p => ({ k: 'c_' + p.id, t: p.name.replace('네이버 ', '') + ' 비용', f: int }));
   const foot = { ...T }; parts.forEach(p => foot['c_' + p.id] = p.T ? p.T.cost : 0);
   table(s2, [dateCol(), ...mcol, ...STD], rows, { sort: 'key', limit: 31, foot: days.length > 1 ? foot : null, avg: T.roas, id: 'ov-daily', rowKey: r => r.key });
+  weekly(host, RR, ALL, 'ov-weekly');
 }
 
 /* ---------- 네이버 SA ---------- */
@@ -444,9 +525,10 @@ function renderSA() {
   if (dated(all) && !R.length) return noData(host, all, 'SA', 'sa.csv');
   if (!D.sa) host.appendChild(h('div', 'warn', '검색어 없는 보고서(sa.csv)가 없어서 검색어 보고서로 합계를 냈어요. 실제보다 <b>적게</b> 나와요.'));
   if (!dated(all)) host.appendChild(h('div', 'warn', '날짜 없는 보고서라 기간 선택이 적용되지 않아요.'));
-  const s0 = sec(host, 'SA 성과', '합계는 검색어 없는 보고서 기준이에요.');
-  kpis(s0, T, prevOf(all)); notes(s0, 'sa');
+  const s0 = sec(host, 'SA 성과', '합계는 검색어 없는 보고서 기준이에요.' + brandNote(all));
+  kpis(s0, T, prevOf(all), wowOf(all)); notes(s0, 'sa');
   daily(host, R, 'SA', 'sa-daily');
+  weekly(host, R, all, 'sa-weekly');
 
   const g = grid(sec(host, '유형 · 기기별', 'ROAS ▲▼는 평균 대비 ±30%예요.'));
   table(g, [txt('key', '캠페인 유형'), ...SHORT], agg(R, 'type'), { foot: T, avg, title: '캠페인 유형' });
@@ -486,8 +568,9 @@ function renderGFA() {
   if (Gall) {
     const G = F(Gall), T = total(G), avg = T.roas;
     const s0 = sec(host, 'GFA 성과', 'ADVoost 쇼핑은 제외했어요. 아래에 따로 있어요.');
-    kpis(s0, T, prevOf(Gall)); notes(s0, 'gfa');
+    kpis(s0, T, prevOf(Gall), wowOf(Gall)); notes(s0, 'gfa');
     daily(host, G, 'GFA', 'gfa-daily', 'var(--s2)');
+    weekly(host, G, Gall, 'gfa-weekly');
     table(sec(host, '캠페인별 성과', 'ROAS ▲▼는 GFA 평균 대비 ±30%예요.'),
       [txt('key', '캠페인'), txt('o', '목적', { get: r => r.r.obj || '-' }), ...STD], agg(G, 'camp'), { foot: T, avg, id: 'gfa-camp' });
     if (D.gfaA) {
@@ -503,8 +586,9 @@ function renderGFA() {
     const A = F(Aall), T = total(A), avg = T.roas;
     const s = sec(host, 'ADVoost 쇼핑', 'GFA 캠페인 목적 ‘ADVoost 쇼핑’ 기준이에요.');
     s.style.marginTop = '40px';
-    kpis(s, T, prevOf(Aall)); notes(s, 'advoost');
+    kpis(s, T, prevOf(Aall), wowOf(Aall)); notes(s, 'advoost');
     daily(host, A, 'ADVoost', 'adv-daily', 'var(--s3)', 'ADVoost 일별 성과');
+    weekly(host, A, Aall, 'adv-weekly');
     table(sec(host, 'ADVoost 캠페인별'), [txt('key', '캠페인'), ...STD], agg(A, 'camp'), { foot: T, avg, id: 'adv-camp' });
     const P = D.adv ? F(D.adv) : [];
     if (P.length) table(sec(host, 'ADVoost 상품별', '상품 보고서 기준이라 합계가 몇 원 다를 수 있어요.'),
@@ -554,9 +638,9 @@ function render() {
 
 /* ---------- 저장: 광고주 전달용 HTML 사본 · PDF ---------- */
 const fileBase = () => `쌍계명차_광고리포트_${RANGE.s.replace(/-/g, '')}${RANGE.e !== RANGE.s ? '-' + RANGE.e.replace(/-/g, '') : ''}`;
-// 선택 기간(+직전 같은 길이, 증감 비교용) 데이터만 담음. 문자열은 사전으로 묶어 용량을 줄임
+// 선택 기간(+직전 같은 길이 · 최소 7일, 직전 기간/전주 대비용) 데이터만 담음. 문자열은 사전으로 묶어 용량을 줄임
 function packData() {
-  const s0 = addDays(RANGE.s, -span()), keep = r => !r.date || (r.date >= s0 && r.date <= RANGE.e);
+  const s0 = addDays(RANGE.s, -Math.max(7, span())), keep = r => !r.date || (r.date >= s0 && r.date <= RANGE.e);
   const S = [], SI = new Map(), sid = v => { if (v == null) return -1; let i = SI.get(v); if (i == null) { i = S.length; S.push(v); SI.set(v, i); } return i; };
   const d = {};
   for (const k of TYPES) {
