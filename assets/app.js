@@ -25,10 +25,11 @@ const dLabel = s => `${s.replace(/-/g, '.')} (${WD[toD(s).getUTCDay()]})`;
 const md = s => s.slice(5).replace('-', '.');
 const dots = s => s.replace(/-/g, '.');
 
+// sa_shop.csv = 소재별 보고서(쇼핑검색 상품 표 전용), sa_product.csv = 소재 ID ↔ 상품명 목록
 // sa.csv = 검색어 없는 보고서(합계 기준), sa_keyword.csv = 검색어 포함 보고서(검색어 표 전용)
-const FILES = { sa: 'sa.csv', saKw: 'sa_keyword.csv', gfaC: 'gfa_campaign.csv', gfaA: 'gfa_adgroup.csv', adv: 'advoost.csv' };
+const FILES = { sa: 'sa.csv', saKw: 'sa_keyword.csv', gfaC: 'gfa_campaign.csv', gfaA: 'gfa_adgroup.csv', adv: 'advoost.csv', shop: 'sa_shop.csv', prod: 'sa_product.csv' };
 const TYPES = Object.keys(FILES);
-const LABEL = { sa: 'SA', saKw: 'SA 검색어', gfaC: 'GFA 캠페인', gfaA: 'GFA 광고그룹', adv: 'ADVoost 상품' };
+const LABEL = { sa: 'SA', saKw: 'SA 검색어', gfaC: 'GFA 캠페인', gfaA: 'GFA 광고그룹', adv: 'ADVoost 상품', shop: 'SA 쇼핑 소재', prod: 'SA 상품 목록' };
 const MEDIA = [
   { id: 'sa', name: '네이버 SA', color: 'var(--s1)' },
   { id: 'gfa', name: '네이버 GFA', color: 'var(--s2)' },
@@ -83,21 +84,76 @@ function setRows(type, rows) {
   } else D[type] = rows;
 }
 
+// 소재 보고서: '일별'이 있으면 날짜별, 없으면 제목의 기간(ps~pe) 합계로 보관
+// 합계끼리는 기간이 겹치면 두 번 더해지므로, 새 파일이 기존 기간을 모두 포함할 때만 교체하고 아니면 기존 값을 유지
+let BASE_SHOP = new Set();   // data 폴더에 있는 합계 기간
+function setShop(rows, ps, pe) {
+  const old = D.shop || [], key = r => r.ps + '|' + r.pe;
+  const snaps = [...new Set(old.filter(r => !r.date).map(key))].map(k => k.split('|'));
+  const hit = snaps.filter(([s, e]) => s <= pe && e >= ps);
+  const gone = new Set(hit.filter(([s, e]) => ps <= s && pe >= e).map(x => x.join('|')));
+  const stay = hit.filter(x => !gone.has(x.join('|')));
+  if (rows[0].date) {
+    rows = rows.filter(r => {
+      const keep = !(BASE && BASE.shop && BASE.shop.has(r.date)) && !stay.some(([s, e]) => r.date >= s && r.date <= e);
+      if (!keep) SKIP.add(r.date); return keep;
+    });
+  } else {
+    const od = old.filter(r => r.date && r.date >= ps && r.date <= pe);
+    if (stay.length || od.length || BASE_SHOP.has(ps + '|' + pe)) { SKIP.add(ps); SKIP.add(pe); return; }
+  }
+  if (!rows.length) return;
+  ADDED += rows.length;
+  const ds = new Set(rows.map(r => r.date).filter(Boolean));
+  D.shop = old.filter(r => r.date ? !ds.has(r.date) : !gone.has(key(r))).concat(rows);
+}
+// 상품 목록: 소재 ID별로 합치고 나중 파일 값을 씀
+function setProd(rows) {
+  const m = new Map((D.prod || []).map(r => [r.id, r]));
+  for (const r of rows) { if (JSON.stringify(m.get(r.id)) !== JSON.stringify(r)) { ADDED++; m.set(r.id, r); } }
+  D.prod = [...m.values()];
+}
+const cleanId = v => String(v || '').replace(/\(삭제\)/, '').trim();
+
 // 헤더로 파일 종류를 자동 판별 (네이버 SA는 첫 줄이 제목, 둘째 줄이 헤더)
 function ingest(text) {
   const rows = parseCSV(text);
+  const pi = rows.slice(0, 6).findIndex(r => r.includes('소재 ID') && r.includes('기본상품명'));
+  if (pi >= 0) {
+    const c = n => rows[pi].indexOf(n), v = (r, n) => (r[c(n)] || '').trim();
+    setProd(rows.slice(pi + 1).filter(r => r[c('소재 ID')]).map(r => {
+      const brand = v(r, '광고그룹 유형') === '쇼핑브랜드';   // 상품이 아닌 브랜드 소재라 상품명 칸이 없음
+      return { id: cleanId(v(r, '소재 ID')), camp: v(r, '캠페인 이름'), grp: v(r, '광고그룹 이름'), brand: brand ? 1 : 0,
+        name: brand ? '' : v(r, '기본상품명') || v(r, '노출상품명'), pid: brand ? '' : v(r, '쇼핑몰 상품ID') };
+    }));
+    return 'prod';
+  }
   const hi = rows.slice(0, 6).findIndex(r => r.includes('총비용'));
   if (hi < 0) return null;
   const H = rows[hi], ix = n => H.indexOf(n);
   const body = rows.slice(hi + 1).filter(r => r.length >= H.length - 1);
   const g = (r, n) => ix(n) < 0 ? undefined : r[ix(n)];
   let type;
-  if (H.includes('캠페인유형')) type = H.includes('검색어') ? 'saKw' : 'sa';
+  if (H.includes('소재')) type = 'shop';
+  else if (H.includes('캠페인유형')) type = H.includes('검색어') ? 'saKw' : 'sa';
   else if (H.includes('쇼핑몰 상품 ID')) type = 'adv';
   else if (H.includes('광고 그룹 이름')) type = 'gfaA';
   else if (H.includes('캠페인 이름')) type = 'gfaC';
   else return null;
 
+  if (type === 'shop') {
+    const pm = (rows[0][0] || '').match(/(\d{4}\.\d{2}\.\d{2})\.?\s*~\s*(\d{4}\.\d{2}\.\d{2})/);
+    if (!pm) return null;
+    const ps = dotDate(pm[1]), pe = dotDate(pm[2]), dc = ['일별', '일자', '날짜'].find(n => H.includes(n));
+    // 쇼핑검색 소재(nad-a001-02-)만. 파워링크 · 브랜드검색 · 플레이스 소재는 상품이 아님
+    const list = body.filter(r => /^nad-a001-02-/.test(g(r, '소재') || '')).map(r => ({
+      date: dc ? dotDate(g(r, dc)) : ps === pe ? ps : '', ps, pe, id: cleanId(g(r, '소재')), camp: g(r, '캠페인') || '',
+      imp: num(g(r, '노출수')), clk: num(g(r, '클릭수')), cost: num(g(r, '총비용')),
+      cv: num(g(r, '구매완료 전환수')), rev: num(g(r, '구매완료 전환매출액(원)'))
+    }));
+    if (list.length) setShop(list, ps, pe);
+    return type;
+  }
   if (type === 'sa' || type === 'saKw') {
     const pm = (rows[0][0] || '').match(/(\d{4}\.\d{2}\.\d{2})\.?\s*~\s*(\d{4}\.\d{2}\.\d{2})/);
     const per = pm ? [dotDate(pm[1]), dotDate(pm[2])] : null;
@@ -516,6 +572,39 @@ function renderOV() {
   weekly(host, RR, ALL, 'ov-weekly');
 }
 
+/* ---------- 쇼핑검색 상품별 (소재 보고서 + 상품 목록) ---------- */
+// 선택 기간의 날짜별 행 + 선택 기간과 겹치는 합계 보고서
+const shopRows = () => (D.shop || []).filter(r => r.date ? inR(r) : !RANGE.s || (r.ps <= RANGE.e && r.pe >= RANGE.s));
+function shopSec(host) {
+  const src = shopRows(); if (!src.length) return;
+  const pm = new Map((D.prod || []).map(p => [p.id, p]));
+  const R = src.map(r => {
+    const p = pm.get(r.id), grp = p ? p.grp : '';
+    const name = !p ? '상품명 없음 · ' + r.id : p.brand ? '쇼핑브랜드 소재 · ' + grp : p.name || r.id;
+    return { ...r, grp, name, pid: p ? p.pid : '', gk: p && p.pid || name };
+  });
+  const per = [...new Set(src.filter(r => !r.date).map(r => `${md(r.ps)}~${md(r.pe)}`))];
+  const miss = new Set(src.filter(r => !pm.has(r.id)).map(r => r.id)).size;
+  const T = total(R), avg = T.roas, P = agg(R, 'gk'), ids = new Map();
+  R.forEach(r => { if (!ids.has(r.gk)) ids.set(r.gk, new Set()); ids.get(r.gk).add(r.id); });
+  P.forEach(p => { p.n = ids.get(p.key).size; }); T.n = new Set(R.map(r => r.id)).size;
+  const name = txt('name', '상품명', { get: r => r.r.name });
+
+  const s = sec(host, '쇼핑검색 상품별 성과', per.length
+    ? `<b>${per.join(', ')} 합계</b>예요. 소재 보고서에 날짜가 없어서 기간을 바꿔도 같은 숫자예요.`
+    : '소재 ID로 상품명을 찾아 같은 상품끼리 합쳤어요.');
+  if (miss) s.appendChild(h('div', 'warn', `소재 ${miss}개는 상품 목록에 없어서 상품명이 안 나와요. 새 상품 목록을 올려 주세요.`));
+  const g = grid(s);
+  table(g, [name, ...SHORT], P.filter(p => p.rev > 0), { avg, sort: 'rev', limit: 10, title: '상품 전환매출 TOP', id: 'shop-rev' });
+  table(g, [name, ...SHORT3], P.filter(p => p.cv === 0 && p.cost > 0), { limit: 10, title: '전환 0건 · 비용 TOP', id: 'shop-zero' });
+  table(s, [name, { k: 'pid', t: '쇼핑몰 상품 ID', l: 1, get: r => r.r.pid || '-', f: x => x }, { k: 'n', t: '소재 수', f: int }, ...STD],
+    P, { foot: T, avg, limit: 20, id: 'shop-prod', title: `상품별 · 총 ${P.length}개` });
+  const C = agg(R, 'id');
+  table(sec(host, '쇼핑검색 소재별 성과', `비용순 · 총 ${C.length}개${per.length ? ` · ${per.join(', ')} 합계` : ''}`),
+    [txt('key', '소재 ID'), name, txt('c', '캠페인', { get: r => r.r.camp }), txt('g', '광고그룹', { get: r => r.r.grp }), ...STD],
+    C, { foot: T, avg, limit: 20, id: 'shop-ad' });
+}
+
 /* ---------- 네이버 SA ---------- */
 function renderSA() {
   const host = $('#tab-sa'); host.innerHTML = '';
@@ -541,6 +630,8 @@ function renderSA() {
   const media = agg(R, r => r.media + '\u0001' + r.dev);
   table(sec(host, '매체별 성과', '전환 없이 비용만 쓰면 제외 후보예요.'),
     [txt('m', '매체', { get: r => r.r.media }), txt('d', '기기', { get: r => r.r.dev }), ...STD], media, { avg, limit: 15 });
+
+  shopSec(host);
 
   const KR = D.saKw ? F(D.saKw).filter(r => r.kw && r.kw !== '-') : [];
   if (KR.length) {
@@ -646,6 +737,9 @@ function packData() {
   for (const k of TYPES) {
     if (!D[k]) continue;
     let rows = D[k].filter(keep);
+    // 쇼핑검색 소재는 화면에 나오는 것만, 상품 목록은 그 소재 것만 담음
+    if (k === 'shop') rows = shopRows();
+    if (k === 'prod') { const use = new Set(shopRows().map(r => r.id)); rows = D.prod.filter(p => use.has(p.id)); }
     // 검색어 보고서는 검색어 표에만 쓰므로 날짜 × 검색어로 합쳐서 담음
     if (k === 'saKw' && D.sa) {
       const m = new Map();
@@ -877,6 +971,7 @@ async function init() {
   if (MONTHS.length) await loadAll(MONTHS);
   // data 폴더에 있는 날짜는 업로드가 덮어쓰지 않음 (GitHub에 올린 뒤엔 저장분이 자연스럽게 무시됨)
   BASE = {}; for (const k of TYPES) if (D[k]) BASE[k] = datesOf(D[k]);
+  BASE_SHOP = new Set((D.shop || []).filter(r => !r.date).map(r => r.ps + '|' + r.pe));
   // 저장해 둔 업로드를 올린 순서대로 다시 반영. 업로드끼리는 나중 것이 같은 날짜를 덮어씀
   const list = await savedInfo();
   for (const x of list) { try { await applyFile(x.name, x.buf); } catch (e) { console.error(e); } }

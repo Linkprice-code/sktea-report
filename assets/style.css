@@ -191,3 +191,10 @@ tfoot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0}
   .foot{padding-top:10px}
 }
 .nw{white-space:nowrap}
+
+/* 쇼핑검색 상품 표: 상품명이 비슷하게 시작해서 자르지 않고 줄바꿈 */
+[data-t^="shop-"] td.name{white-space:normal;word-break:keep-all;overflow-wrap:anywhere;overflow:visible;text-overflow:clip;line-height:1.4;min-width:130px}
+[data-t="shop-prod"] td.name{min-width:260px;max-width:320px}
+[data-t="shop-ad"] td.name{min-width:110px}
+[data-t="shop-ad"] td.name:nth-child(1){white-space:nowrap;max-width:none}
+[data-t="shop-ad"] td.name:nth-child(2){min-width:220px}
